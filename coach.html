@@ -1,0 +1,130 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Calm Coach</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#17191b;color:#f2f2f2;font:18px system-ui,sans-serif}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;transform:scaleX(-1)}
+#tile{position:fixed;inset:0;display:grid;place-items:center;background:#22262a}#tile svg{width:60%;max-height:60%}
+#tile.small{inset:12px 12px auto auto;width:120px;height:160px;border:2px solid #c6f432;border-radius:12px;touch-action:none;z-index:2}
+.small svg{width:100%!important;max-height:100%!important}
+#hud{position:fixed;left:0;right:0;bottom:0;padding:12px 12px calc(12px + env(safe-area-inset-bottom));text-align:center;z-index:3;background:#000a}
+#count{font-size:64px;color:#c6f432;font-weight:800}#msg{font-size:24px;margin:4px}
+button{font:inherit;padding:12px 16px;margin:4px;border:0;border-radius:10px;background:#c6f432;color:#111}
+input{font:inherit;padding:10px;border-radius:8px;border:0;width:100%}[hidden]{display:none!important}
+</style>
+<video id="cam" playsinline muted></video><canvas id="cv"></canvas>
+<div id="tile"><svg viewBox="0 0 100 120" fill="none" stroke="#c6f432" stroke-width="5" stroke-linecap="round"><circle id="head" r="8"/><path id="body"/></svg></div>
+<div id="hud">
+ <div id="count"></div><p id="msg">Your AI coach is calling… (an AI, not a live person)</p>
+ <div id="start" hidden><button id="answer">Answer call</button></div>
+ <div id="ctl" hidden><button data-c="pause">Pause / resume</button><button data-c="repeat">Repeat demo</button><button data-c="hard">Too hard</button><button data-c="pain">I feel pain</button></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="config.js"></script><script src="local-db.js"></script>
+<script type="module">
+import {createEngine,SQUAT,GLUTE_BRIDGE,BICEPS_CURL} from './engine.js';
+const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+const $=id=>document.getElementById(id);
+// demo poses: two frames of [shoulder, elbow, wrist, hip, knee, ankle]
+const PLAN=[
+ {name:'squats',cfg:SQUAT,cues:'Stand side on. Chest up, knees follow toes.',pose:[[[50,35],[58,50],[68,55],[50,65],[52,88],[50,112]],[[58,55],[70,65],[84,65],[36,82],[62,88],[50,112]]]},
+ {name:'glute bridges',cfg:GLUTE_BRIDGE,cues:'Lie side on. Press through your heels and lift your hips.',pose:[[[20,100],[32,108],[48,108],[52,104],[70,80],[80,108]],[[20,100],[32,108],[48,108],[50,80],[76,78],[80,108]]]},
+ {name:'biceps curls',cfg:BICEPS_CURL,cues:'Use dumbbells. Stand side on, elbows by your sides.',pose:[[[50,35],[50,55],[52,76],[50,70],[50,92],[50,112]],[[50,35],[50,55],[64,40],[50,70],[50,92],[50,112]]]},
+];
+let step=0,state='ring',engine,goal=10,paused=false,talking=false,seen=0,last=['',0],landmarker,name='',log=[];
+const show=t=>$('msg').textContent=t;
+let ear,sid=0;
+function say(text,done){
+  show(text);talking=true;const id=++sid;try{ear?.abort()}catch{}
+  const u=new SpeechSynthesisUtterance(text);let over=false;
+  const end=()=>{if(over)return;over=true;clearTimeout(timer);if(id!==sid)return;talking=false;listen();done?.()};
+  const timer=setTimeout(end,2000+text.length*90); u.onend=u.onerror=end;
+  speechSynthesis.cancel();speechSynthesis.speak(u);
+}
+function listen(){ if(!talking&&state!=='done') try{ear?.start()}catch{} }
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){ear=new SR();ear.lang='en-IN';ear.continuous=true;
+  ear.onresult=e=>{const h=e.results[e.results.length-1][0].transcript.toLowerCase();
+    const c=/pain|hurt/.test(h)?'pain':/hard/.test(h)?'hard':/repeat|demo/.test(h)?'repeat':/pause|resume|continue/.test(h)?'pause':null;
+    if(c)command(c)};
+  ear.onend=()=>setTimeout(listen,300);}
+function command(c){
+  if(state==='done'||state==='ring'||(c!=='pain'&&(state==='hello'||state==='rest')))return;
+  if(c==='pain'){log.push(`${PLAN[step].name}: stopped for pain`);finish('Stopping now. Please rest and check with a doctor. For chest pain or breathing trouble, get emergency help.')}
+  else if(c==='pause'){paused=!paused;if(paused)say('Paused. Say resume when ready.');else if(state==='demo')demo();else say('Resuming.')}
+  else if(c==='repeat'){paused=false;demo()}
+  else if(c==='hard'){goal=Math.max(engine.reps.length,goal-3);if(state==='demo')demo();else say(`Okay, ${goal} reps for this set.`)}
+}
+function demo(){
+  state='demo';$('tile').classList.remove('small');$('tile').removeAttribute('style');
+  say(`${goal} ${PLAN[step].name}. ${PLAN[step].cues}`,()=>setTimeout(()=>{
+    if(state!=='demo'||paused)return;
+    state='check';seen=0;$('tile').classList.add('small');say('Step back until I can see your whole body.')},3000));
+}
+function next(){engine=createEngine(PLAN[step].cfg);goal=10;$('count').textContent='0';demo()}
+function finish(line){
+  state='done';try{ear?.abort()}catch{}
+  $('ctl').hidden=true;$('cam').srcObject?.getTracks().forEach(t=>t.stop());
+  say(line||`Well done ${name}. Workout complete.`,()=>show((line?line+' ':'')+log.join(' · ')));
+}
+function endSet(){
+  const r=engine.reps,avg=r.length?Math.round(r.reduce((a,x)=>a+x.score,0)/r.length):0;
+  const fixes=[...new Set(r.flatMap(x=>x.faults))];
+  log.push(`${PLAN[step].name}: ${r.length} reps, form ${avg}${fixes.length?', fix: '+fixes:''}`);
+  if(++step===PLAN.length)return finish();
+  state='rest';say('Set done. Rest.',()=>setTimeout(()=>{if(state==='rest')next()},20000));
+}
+function draw(lm){
+  const cv=$('cv'),g=cv.getContext('2d'),w=cv.width=$('cam').videoWidth,h=cv.height=$('cam').videoHeight;
+  if(!lm)return;
+  return (red)=>{g.strokeStyle='#c6f432';g.lineWidth=5;
+    for(const c of [[11,13,15],[12,14,16],[11,23,25,27],[12,24,26,28],[11,12],[23,24]]){g.beginPath();c.forEach(i=>g.lineTo(lm[i].x*w,lm[i].y*h));g.stroke()}
+    if(red){g.fillStyle='red';g.beginPath();g.arc(lm[red].x*w,lm[red].y*h,18,0,7);g.fill()}};
+}
+function loop(){
+  if(state==='done')return;
+  requestAnimationFrame(loop);
+  // animate the stand-in coach
+  const k=paused?0:(1-Math.cos(performance.now()/600))/2,[a,b]=PLAN[step]?.pose||PLAN[0].pose;
+  const p=a.map((q,i)=>[q[0]+(b[i][0]-q[0])*k,q[1]+(b[i][1]-q[1])*k]);
+  $('head').setAttribute('cx',p[0][0]-(step===1?10:0));$('head').setAttribute('cy',p[0][1]-(step===1?0:13));
+  $('body').setAttribute('d',`M${p[0]}L${p[1]}L${p[2]}M${p[0]}L${p[3]}L${p[4]}L${p[5]}`);
+  const v=$('cam');if(!v.videoWidth||paused)return;
+  const t=performance.now(),res=landmarker.detectForVideo(v,t),lm=res.landmarks[0],world=res.worldLandmarks[0];
+  const paint=draw(lm);let red=null;
+  if(state==='check'){
+    const full=lm&&[[11,27],[12,28]].some(s=>s.every(i=>lm[i].visibility>.6&&lm[i].y>0&&lm[i].y<1));
+    if(!full)seen=0;else if(!seen)seen=t;else if(t-seen>1500){state='live';say('I can see you. Begin.')}
+  }else if(state==='live'){
+    const r=engine.update(world,t);
+    if(r.red)red={hip:[23,24],knee:[25,26],elbow:[13,14]}[r.red][r.side==='left'?0:1];
+    const n=String(r.count),counted=n!==$('count').textContent;$('count').textContent=n;
+    if(r.count>=goal){paint?.(red);return endSet()}
+    if(!talking&&r.cue&&(r.cue!==last[0]||t-last[1]>4000)){last=[r.cue,t];say(r.cue)}
+    else if(!talking&&counted)say(n);
+  }
+  paint?.(red);
+}
+$('answer').onclick=async()=>{
+  $('start').hidden=true;show('Connecting…');
+  speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  try{
+    const {FilesetResolver,PoseLandmarker}=await import(V+'/vision_bundle.mjs');
+    landmarker=await PoseLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(V+'/wasm'),{baseOptions:{modelAssetPath:MODEL},runningMode:'VIDEO'});
+    $('cam').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});await $('cam').play();
+    navigator.wakeLock?.request('screen').catch(()=>{});
+  }catch(e){$('start').hidden=false;return show('Could not start: '+e.message)}
+  $('ctl').hidden=false;state='hello';loop();
+  say(`Hi ${name}. Today: squats, glute bridges and biceps curls. You can say pause, repeat, too hard, or pain.`,next);
+};
+const C=window.CONFIG,db=C.url.includes('YOUR-PROJECT')?window.localDb:supabase.createClient(C.url,C.anonKey);
+(async()=>{ // Phase 2 gate: signed in, profile saved, safety cleared
+  show('Checking your profile…');
+  const s=(await db.auth.getSession()).data.session, ok=s&&await db.rpc('can_workout'), p=s&&await db.from('profiles').select('name').maybeSingle();
+  if(!s||!p?.data||!ok?.data){show('Workouts are locked. Sign in, finish your profile and safety check (a doctor must clear any “Yes”).');$('hud').insertAdjacentHTML('beforeend','<a href="./"><button>Back</button></a>');return}
+  name=p.data.name;show('Your AI coach is calling… (an AI, not a live person)');$('start').hidden=false;
+})();
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>command(b.dataset.c));
+$('tile').onpointerdown=e=>e.currentTarget.setPointerCapture(e.pointerId);
+$('tile').onpointermove=e=>{const el=$('tile');if(e.buttons&&el.classList.contains('small'))Object.assign(el.style,{left:e.clientX-60+'px',top:e.clientY-80+'px',right:'auto'})};
+</script></html>

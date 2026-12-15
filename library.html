@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Exercise library</title>
+<style>body{background:#17191b;color:#f2f4ef;font:17px system-ui;max-width:560px;margin:auto;padding:16px}li{margin:10px 0;padding:10px;background:#24272a;border-radius:10px;list-style:none}small{color:#aab}.d{color:#ff6b5e}a{color:#c6f24e}</style>
+<a href="./">← Back</a><h1>Exercise library</h1><p id=n></p><ul id=l style="padding:0"></ul>
+<script type=module>import {EXERCISES} from './exercises.js';
+const scored=new Set(['bodyweight_squat','glute_bridge','db_curl']);
+n.textContent=`${EXERCISES.length} exercises, all drafts until a trainer reviews them. Form scoring exists for 3 (marked).`;
+l.innerHTML=EXERCISES.map(e=>`<li><b>${e.name}</b> <small>${e.category} · level ${e.level} · ${e.equipment.join(', ')||'no equipment'}</small><br>${e.defaults.sets} × ${e.defaults.amount} ${e.defaults.unit.replace('_',' ')}${scored.has(e.id)?' · <b>form scoring</b>':''}<br><small>${e.cues.join(' · ')}${e.contraindications.length?' · avoid with: '+e.contraindications.join(', '):''}</small> <b class=d>${e.reviewStatus}</b></li>`).join('')</script>
